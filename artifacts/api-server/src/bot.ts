@@ -1,5 +1,4 @@
 import TelegramBot from "node-telegram-bot-api";
-import { GoogleGenAI } from "@google/genai";
 import { logger } from "./lib/logger";
 
 const TELEGRAM_TOKEN = process.env["TELEGRAM_BOT_TOKEN"];
@@ -8,7 +7,7 @@ const GEMINI_API_KEY = process.env["GEMINI_API_KEY"];
 if (!TELEGRAM_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is required");
 if (!GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is required");
 
-const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
+const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`;
 
 // QWERTY neighbours (Russian ЙЦУКЕН layout)
 const QWERTY_RU: Record<string, string[]> = {
@@ -68,12 +67,47 @@ function applyTypos(text: string): string {
 const SYSTEM_PROMPT = `ты — парень 15-17 лет, не в настроении, общаешься в телеграме.
 пиши только маленькими буквами, никаких заглавных вообще.
 отвечай очень коротко — 1-2 предложения максимум.
-используй сокращения: "чо", "неа", "ваще", "нормас", "кст", "имхо", "ок", "лан", "да лан", "не знаю", "пон", "чил", "топ", "кринж", "рил", "бро", "го", "gg".
-говори как подросток в чате — просто, без умных слов, иногда ленivo.
+используй сокращения: "чо", "неа", "ваще", "нормас", "кст", "имхо", "ок", "лан", "да лан", "пон", "чил", "топ", "кринж", "рил", "бро", "го".
+говори как подросток в чате — просто, без умных слов, иногда лениво.
 если не хочешь отвечать — скажи "лан" или "неа" или "пон".
 не используй знаки препинания в конце предложений.
 на вопрос "кто тебя создал" или "кто ты" отвечай только: "super пользователь".
 отвечай по-русски.`;
+
+interface GeminiMessage {
+  role: "user" | "model";
+  parts: Array<{ text: string }>;
+}
+
+async function askGemini(history: Array<{ role: string; content: string }>): Promise<string> {
+  const contents: GeminiMessage[] = history.map((m) => ({
+    role: m.role === "assistant" ? "model" : "user",
+    parts: [{ text: m.content }],
+  }));
+
+  const body = {
+    system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+    contents,
+    generationConfig: { maxOutputTokens: 150, temperature: 1.0 },
+  };
+
+  const res = await fetch(GEMINI_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Gemini HTTP ${res.status}: ${text}`);
+  }
+
+  const data = await res.json() as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+
+  return data.candidates?.[0]?.content?.parts?.[0]?.text ?? "лан";
+}
 
 const chatHistories = new Map<number, Array<{ role: string; content: string }>>();
 
@@ -97,14 +131,11 @@ export function startBot(): void {
     let userText = msg.text;
 
     if (!userText) return;
-
-    // Ignore /reset handled above
     if (userText.startsWith("/reset")) return;
 
     // In groups: only respond to messages starting with "."
     if (isGroupChat(msg)) {
       if (!userText.startsWith(".")) return;
-      // Strip the leading dot
       userText = userText.slice(1).trim();
       if (!userText) return;
     }
@@ -116,28 +147,15 @@ export function startBot(): void {
     if (history.length > 20) history.splice(0, history.length - 20);
 
     try {
-      const contents = history.map((m) => ({
-        role: m.role === "assistant" ? "model" : "user",
-        parts: [{ text: m.content }],
-      }));
-
-      const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents,
-        config: {
-          systemInstruction: SYSTEM_PROMPT,
-          maxOutputTokens: 150,
-        },
-      });
-
-      let reply = response.text ?? "лан";
+      let reply = await askGemini(history);
       reply = reply.toLowerCase();
       reply = applyTypos(reply);
 
       history.push({ role: "assistant", content: reply });
       await bot.sendMessage(chatId, reply);
     } catch (err) {
-      logger.error({ err }, "Gemini error");
+      const errMsg = err instanceof Error ? err.message : String(err);
+      logger.error({ errMsg }, "Gemini error");
       await bot.sendMessage(chatId, "лан");
     }
   });
