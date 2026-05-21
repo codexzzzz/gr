@@ -2,12 +2,10 @@ import TelegramBot from "node-telegram-bot-api";
 import { logger } from "./lib/logger";
 
 const TELEGRAM_TOKEN = process.env["TELEGRAM_BOT_TOKEN"];
-const GEMINI_API_KEY = process.env["GEMINI_API_KEY"];
+const GROQ_API_KEY = process.env["GROQ_API_KEY"];
 
 if (!TELEGRAM_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is required");
-if (!GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is required");
-
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`;
+if (!GROQ_API_KEY) throw new Error("GROQ_API_KEY is required");
 
 // QWERTY neighbours (Russian ЙЦУКЕН layout)
 const QWERTY_RU: Record<string, string[]> = {
@@ -74,39 +72,36 @@ const SYSTEM_PROMPT = `ты — парень 15-17 лет, не в настро�
 на вопрос "кто тебя создал" или "кто ты" отвечай только: "super пользователь".
 отвечай по-русски.`;
 
-interface GeminiMessage {
-  role: "user" | "model";
-  parts: Array<{ text: string }>;
-}
+async function askGroq(history: Array<{ role: string; content: string }>): Promise<string> {
+  const messages = [
+    { role: "system", content: SYSTEM_PROMPT },
+    ...history.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content })),
+  ];
 
-async function askGemini(history: Array<{ role: string; content: string }>): Promise<string> {
-  const contents: GeminiMessage[] = history.map((m) => ({
-    role: m.role === "assistant" ? "model" : "user",
-    parts: [{ text: m.content }],
-  }));
-
-  const body = {
-    system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
-    contents,
-    generationConfig: { maxOutputTokens: 150, temperature: 1.0 },
-  };
-
-  const res = await fetch(GEMINI_URL, {
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${GROQ_API_KEY}`,
+    },
+    body: JSON.stringify({
+      model: "llama-3.1-8b-instant",
+      messages,
+      max_tokens: 150,
+      temperature: 1.0,
+    }),
   });
 
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`Gemini HTTP ${res.status}: ${text}`);
+    throw new Error(`Groq HTTP ${res.status}: ${text}`);
   }
 
   const data = await res.json() as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    choices?: Array<{ message?: { content?: string } }>;
   };
 
-  return data.candidates?.[0]?.content?.parts?.[0]?.text ?? "лан";
+  return data.choices?.[0]?.message?.content ?? "лан";
 }
 
 const chatHistories = new Map<number, Array<{ role: string; content: string }>>();
@@ -147,7 +142,7 @@ export function startBot(): void {
     if (history.length > 20) history.splice(0, history.length - 20);
 
     try {
-      let reply = await askGemini(history);
+      let reply = await askGroq(history);
       reply = reply.toLowerCase();
       reply = applyTypos(reply);
 
