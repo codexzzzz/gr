@@ -188,6 +188,41 @@ function isGroupChat(msg: TelegramBot.Message): boolean {
   return msg.chat.type === "group" || msg.chat.type === "supergroup";
 }
 
+// Migrate state from old group chat ID to new supergroup ID
+function migrateChatId(oldId: number, newId: number): void {
+  if (chatHistories.has(oldId)) {
+    chatHistories.set(newId, chatHistories.get(oldId)!);
+    chatHistories.delete(oldId);
+  }
+  if (chatMoods.has(oldId)) {
+    chatMoods.set(newId, chatMoods.get(oldId)!);
+    chatMoods.delete(oldId);
+  }
+  logger.info({ oldId, newId }, "chat migrated to supergroup");
+}
+
+// Safe send — catches group→supergroup migration errors and retries with new ID
+async function safeSend(
+  bot: TelegramBot,
+  chatId: number,
+  text: string,
+  options?: TelegramBot.SendMessageOptions
+): Promise<void> {
+  try {
+    await bot.sendMessage(chatId, text, options);
+  } catch (err: unknown) {
+    const body = (err as { response?: { body?: { parameters?: { migrate_to_chat_id?: number }; error_code?: number } } })
+      ?.response?.body;
+    if (body?.error_code === 400 && body?.parameters?.migrate_to_chat_id) {
+      const newId = body.parameters.migrate_to_chat_id;
+      migrateChatId(chatId, newId);
+      await bot.sendMessage(newId, text, options);
+    } else {
+      throw err;
+    }
+  }
+}
+
 // ─── Bot ──────────────────────────────────────────────────────────────────────
 
 export function startBot(): void {
@@ -196,126 +231,155 @@ export function startBot(): void {
 
   // /reset — clear history
   bot.onText(/^\/reset/, async (msg) => {
-    chatHistories.delete(msg.chat.id);
-    await bot.sendMessage(msg.chat.id, getMood(msg.chat.id) === "nyashka" ? "ок с нуля ^^" : "лан, с нуля");
+    try {
+      chatHistories.delete(msg.chat.id);
+      await safeSend(bot, msg.chat.id, getMood(msg.chat.id) === "nyashka" ? "ок с нуля ^^" : "лан, с нуля");
+    } catch (err) {
+      logger.error({ err }, "/reset error");
+    }
   });
 
   // /leave — bot leaves the group
   bot.onText(/^\/leave/, async (msg) => {
     if (!isGroupChat(msg)) return;
-    const chatId = msg.chat.id;
-    const mood = getMood(chatId);
-    const phrases: Record<Mood, string> = {
-      default:    "ладно ухожу",
-      aggressive: "наконец-то, надоели",
-      bored:      "ну и пожалуйста... скучно тут",
-      bold:       "ладно, вы не заслуживаете моего присутствия",
-      nyashka:    "ой ну зачем... ладно пока ^^",
-    };
-    await bot.sendMessage(chatId, phrases[mood]);
-    await bot.leaveChat(chatId);
-    chatHistories.delete(chatId);
-    chatMoods.delete(chatId);
+    try {
+      const chatId = msg.chat.id;
+      const mood = getMood(chatId);
+      const phrases: Record<Mood, string> = {
+        default:    "ладно ухожу",
+        aggressive: "наконец-то, надоели",
+        bored:      "ну и пожалуйста... скучно тут",
+        bold:       "ладно, вы не заслуживаете моего присутствия",
+        nyashka:    "ой ну зачем... ладно пока ^^",
+      };
+      await safeSend(bot, chatId, phrases[mood]);
+      await bot.leaveChat(chatId);
+      chatHistories.delete(chatId);
+      chatMoods.delete(chatId);
+    } catch (err) {
+      logger.error({ err }, "/leave error");
+    }
   });
 
   // /mood — show keyboard
   bot.onText(/^\/mood/, async (msg) => {
-    await bot.sendMessage(msg.chat.id, "выбери настроение:", {
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: MOODS.default.label,     callback_data: "mood:default" },
-            { text: MOODS.aggressive.label,  callback_data: "mood:aggressive" },
+    try {
+      await safeSend(bot, msg.chat.id, "выбери настроение:", {
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: MOODS.default.label,     callback_data: "mood:default" },
+              { text: MOODS.aggressive.label,  callback_data: "mood:aggressive" },
+            ],
+            [
+              { text: MOODS.bored.label,       callback_data: "mood:bored" },
+              { text: MOODS.bold.label,        callback_data: "mood:bold" },
+            ],
+            [
+              { text: MOODS.nyashka.label,     callback_data: "mood:nyashka" },
+            ],
           ],
-          [
-            { text: MOODS.bored.label,       callback_data: "mood:bored" },
-            { text: MOODS.bold.label,        callback_data: "mood:bold" },
-          ],
-          [
-            { text: MOODS.nyashka.label,     callback_data: "mood:nyashka" },
-          ],
-        ],
-      },
-    });
+        },
+      });
+    } catch (err) {
+      logger.error({ err }, "/mood error");
+    }
   });
 
   // Handle mood selection
   bot.on("callback_query", async (query) => {
     if (!query.data?.startsWith("mood:")) return;
-    const mood = query.data.replace("mood:", "") as Mood;
-    if (!MOODS[mood]) return;
+    try {
+      const mood = query.data.replace("mood:", "") as Mood;
+      if (!MOODS[mood]) return;
 
-    const chatId = query.message?.chat.id;
-    if (!chatId) return;
+      const chatId = query.message?.chat.id;
+      if (!chatId) return;
 
-    chatMoods.set(chatId, mood);
-    chatHistories.delete(chatId); // reset history on mood change
+      chatMoods.set(chatId, mood);
+      chatHistories.delete(chatId);
 
-    const confirmations: Record<Mood, string> = {
-      default:    "ок, я снова обычный",
-      aggressive: "чо надо вообще",
-      bored:      "ну ладно... скучно",
-      bold:       "легко, я всегда такой",
-      nyashka:    "ааа ладно буду няшкой ^^",
-    };
+      const confirmations: Record<Mood, string> = {
+        default:    "ок, я снова обычный",
+        aggressive: "чо надо вообще",
+        bored:      "ну ладно... скучно",
+        bold:       "легко, я всегда такой",
+        nyashka:    "ааа ладно буду няшкой ^^",
+      };
 
-    await bot.answerCallbackQuery(query.id);
-    await bot.sendMessage(chatId, confirmations[mood]);
+      await bot.answerCallbackQuery(query.id);
+      await safeSend(bot, chatId, confirmations[mood]);
+    } catch (err) {
+      logger.error({ err }, "callback_query error");
+    }
+  });
+
+  // Handle group→supergroup migration events
+  bot.on("message", async (msg) => {
+    if (msg.migrate_to_chat_id) {
+      migrateChatId(msg.chat.id, msg.migrate_to_chat_id);
+    }
   });
 
   // Main message handler
   bot.on("message", async (msg) => {
-    const chatId = msg.chat.id;
-    let userText = msg.text;
-
-    if (!userText) return;
-    if (userText.startsWith("/reset") || userText.startsWith("/mood")) return;
-
-    // Groups: only respond to "." prefix
-    if (isGroupChat(msg)) {
-      if (!userText.startsWith(".")) return;
-      userText = userText.slice(1).trim();
-      if (!userText) return;
-    }
-
-    if (!chatHistories.has(chatId)) chatHistories.set(chatId, []);
-    const history = chatHistories.get(chatId)!;
-    const mood = getMood(chatId);
-
-    history.push({ role: "user", content: userText });
-    if (history.length > 20) history.splice(0, history.length - 20);
-
-    // Show "typing..." while Groq thinks, refresh every 4s
-    const typingInterval = setInterval(() => {
-      bot.sendChatAction(chatId, "typing").catch(() => {});
-    }, 4000);
-    await bot.sendChatAction(chatId, "typing");
-
     try {
-      let reply = await askGroq(history, mood);
-      clearInterval(typingInterval);
+      const chatId = msg.chat.id;
+      let userText = msg.text;
 
-      reply = reply.toLowerCase();
-      reply = reply.replace(/,/g, "");
+      if (!userText) return;
 
-      // 25% chance of typo per message
-      if (Math.random() < 0.25) {
-        if (mood === "nyashka") {
-          reply = maybeAddNyashkaEmote(reply);
-        } else {
-          reply = applyTypos(reply);
-        }
-      } else if (mood === "nyashka") {
-        reply = maybeAddNyashkaEmote(reply);
+      // Skip all slash commands — handled by onText handlers above
+      if (userText.startsWith("/")) return;
+
+      // Groups: only respond to "." prefix
+      if (isGroupChat(msg)) {
+        if (!userText.startsWith(".")) return;
+        userText = userText.slice(1).trim();
+        if (!userText) return;
       }
 
-      history.push({ role: "assistant", content: reply });
-      await bot.sendMessage(chatId, reply);
+      if (!chatHistories.has(chatId)) chatHistories.set(chatId, []);
+      const history = chatHistories.get(chatId)!;
+      const mood = getMood(chatId);
+
+      history.push({ role: "user", content: userText });
+      if (history.length > 20) history.splice(0, history.length - 20);
+
+      // Show "typing..." while Groq thinks, refresh every 4s
+      const typingInterval = setInterval(() => {
+        bot.sendChatAction(chatId, "typing").catch(() => {});
+      }, 4000);
+      await bot.sendChatAction(chatId, "typing");
+
+      try {
+        let reply = await askGroq(history, mood);
+        clearInterval(typingInterval);
+
+        reply = reply.toLowerCase();
+        reply = reply.replace(/,/g, "");
+
+        // 25% chance of typo per message
+        if (Math.random() < 0.25) {
+          if (mood === "nyashka") {
+            reply = maybeAddNyashkaEmote(reply);
+          } else {
+            reply = applyTypos(reply);
+          }
+        } else if (mood === "nyashka") {
+          reply = maybeAddNyashkaEmote(reply);
+        }
+
+        history.push({ role: "assistant", content: reply });
+        await safeSend(bot, chatId, reply);
+      } catch (err) {
+        clearInterval(typingInterval);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        logger.error({ errMsg }, "Groq error");
+        await safeSend(bot, chatId, mood === "nyashka" ? "ой что-то пошло не так >3" : "лан").catch(() => {});
+      }
     } catch (err) {
-      clearInterval(typingInterval);
-      const errMsg = err instanceof Error ? err.message : String(err);
-      logger.error({ errMsg }, "Groq error");
-      await bot.sendMessage(chatId, mood === "nyashka" ? "ой что-то пошло не так >3" : "лан");
+      logger.error({ err }, "message handler error");
     }
   });
 
