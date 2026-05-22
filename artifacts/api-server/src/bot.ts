@@ -141,9 +141,12 @@ async function askGroq(
   mood: Mood
 ): Promise<string> {
   const systemPrompt = MOODS[mood].prompt;
+  // AI only sees user messages — no memory of its own replies → talks nonsense
   const messages = [
     { role: "system", content: systemPrompt },
-    ...history.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content })),
+    ...history
+      .filter((m) => m.role === "user")
+      .map((m) => ({ role: "user" as const, content: m.content })),
   ];
 
   const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -282,21 +285,34 @@ export function startBot(): void {
     history.push({ role: "user", content: userText });
     if (history.length > 20) history.splice(0, history.length - 20);
 
+    // Show "typing..." while Groq thinks, refresh every 4s
+    const typingInterval = setInterval(() => {
+      bot.sendChatAction(chatId, "typing").catch(() => {});
+    }, 4000);
+    await bot.sendChatAction(chatId, "typing");
+
     try {
       let reply = await askGroq(history, mood);
+      clearInterval(typingInterval);
+
       reply = reply.toLowerCase();
       reply = reply.replace(/,/g, "");
 
-      // Nyashka: occasionally add cute emoticon
-      if (mood === "nyashka") {
+      // 25% chance of typo per message
+      if (Math.random() < 0.25) {
+        if (mood === "nyashka") {
+          reply = maybeAddNyashkaEmote(reply);
+        } else {
+          reply = applyTypos(reply);
+        }
+      } else if (mood === "nyashka") {
         reply = maybeAddNyashkaEmote(reply);
-      } else {
-        reply = applyTypos(reply);
       }
 
       history.push({ role: "assistant", content: reply });
       await bot.sendMessage(chatId, reply);
     } catch (err) {
+      clearInterval(typingInterval);
       const errMsg = err instanceof Error ? err.message : String(err);
       logger.error({ errMsg }, "Groq error");
       await bot.sendMessage(chatId, mood === "nyashka" ? "ой что-то пошло не так >3" : "лан");
