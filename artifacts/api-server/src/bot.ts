@@ -52,14 +52,21 @@ function typoWord(word: string): string {
 }
 
 function applyTypos(text: string): string {
-  return text
-    .split(/(\s+)/)
-    .map((token) => {
-      if (/^\s+$/.test(token)) return token;
-      if (token.replace(/[^а-яёa-z]/gi, "").length >= 3) return typoWord(token);
-      return token;
-    })
-    .join("");
+  // Split into tokens (words + whitespace)
+  const tokens = text.split(/(\s+)/);
+
+  // Find indices of eligible words (3+ letters)
+  const eligibleIdx = tokens
+    .map((t, i) => i)
+    .filter((i) => !/^\s+$/.test(tokens[i]) && tokens[i].replace(/[^а-яёa-z]/gi, "").length >= 3);
+
+  if (eligibleIdx.length === 0) return text;
+
+  // Pick ONE random word across the whole message
+  const chosen = eligibleIdx[Math.floor(Math.random() * eligibleIdx.length)];
+  tokens[chosen] = typoWord(tokens[chosen]);
+
+  return tokens.join("");
 }
 
 const SYSTEM_PROMPT = `ты — парень 15-17 лет, не в настроении, общаешься в телеграме.
@@ -144,6 +151,7 @@ export function startBot(): void {
     try {
       let reply = await askGroq(history);
       reply = reply.toLowerCase();
+      reply = reply.replace(/,/g, "");
       reply = applyTypos(reply);
 
       history.push({ role: "assistant", content: reply });
