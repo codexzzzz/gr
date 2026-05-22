@@ -197,6 +197,24 @@ export function startBot(): void {
     await bot.sendMessage(msg.chat.id, getMood(msg.chat.id) === "nyashka" ? "ок с нуля ^^" : "лан, с нуля");
   });
 
+  // /leave — bot leaves the group
+  bot.onText(/^\/leave/, async (msg) => {
+    if (!isGroupChat(msg)) return;
+    const chatId = msg.chat.id;
+    const mood = getMood(chatId);
+    const phrases: Record<Mood, string> = {
+      default:    "ладно ухожу",
+      aggressive: "наконец-то, надоели",
+      bored:      "ну и пожалуйста... скучно тут",
+      bold:       "ладно, вы не заслуживаете моего присутствия",
+      nyashka:    "ой ну зачем... ладно пока ^^",
+    };
+    await bot.sendMessage(chatId, phrases[mood]);
+    await bot.leaveChat(chatId);
+    chatHistories.delete(chatId);
+    chatMoods.delete(chatId);
+  });
+
   // /mood — show keyboard
   bot.onText(/^\/mood/, async (msg) => {
     await bot.sendMessage(msg.chat.id, "выбери настроение:", {
