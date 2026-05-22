@@ -7,7 +7,8 @@ const GROQ_API_KEY = process.env["GROQ_API_KEY"];
 if (!TELEGRAM_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is required");
 if (!GROQ_API_KEY) throw new Error("GROQ_API_KEY is required");
 
-// QWERTY neighbours (Russian ЙЦУКЕН layout)
+// ─── Keyboard maps ────────────────────────────────────────────────────────────
+
 const QWERTY_RU: Record<string, string[]> = {
   й: ["ц", "ф", "ы"], ц: ["й", "у", "ы", "в"], у: ["ц", "к", "в", "а"],
   к: ["у", "е", "а", "п"], е: ["к", "н", "п", "р"], н: ["е", "г", "р", "о"],
@@ -47,41 +48,101 @@ function typoWord(word: string): string {
   const lower = word[idx].toLowerCase();
   const neighbours = QWERTY_RU[lower] || QWERTY_EN[lower];
   if (!neighbours || neighbours.length === 0) return word;
-  const replacement = neighbours[Math.floor(Math.random() * neighbours.length)];
-  return word.slice(0, idx) + replacement + word.slice(idx + 1);
+  return word.slice(0, idx) + neighbours[Math.floor(Math.random() * neighbours.length)] + word.slice(idx + 1);
 }
 
 function applyTypos(text: string): string {
-  // Split into tokens (words + whitespace)
   const tokens = text.split(/(\s+)/);
-
-  // Find indices of eligible words (3+ letters)
-  const eligibleIdx = tokens
-    .map((t, i) => i)
+  const eligible = tokens
+    .map((_, i) => i)
     .filter((i) => !/^\s+$/.test(tokens[i]) && tokens[i].replace(/[^а-яёa-z]/gi, "").length >= 3);
-
-  if (eligibleIdx.length === 0) return text;
-
-  // Pick ONE random word across the whole message
-  const chosen = eligibleIdx[Math.floor(Math.random() * eligibleIdx.length)];
+  if (eligible.length === 0) return text;
+  const chosen = eligible[Math.floor(Math.random() * eligible.length)];
   tokens[chosen] = typoWord(tokens[chosen]);
-
   return tokens.join("");
 }
 
-const SYSTEM_PROMPT = `ты — парень 15-17 лет, не в настроении, общаешься в телеграме.
+// ─── Mood system ──────────────────────────────────────────────────────────────
+
+type Mood = "default" | "aggressive" | "bored" | "bold" | "nyashka";
+
+const MOODS: Record<Mood, { label: string; prompt: string }> = {
+  default: {
+    label: "😐 по умолчанию",
+    prompt: `ты — парень 15-17 лет, не в настроении, общаешься в телеграме.
 пиши только маленькими буквами, никаких заглавных вообще.
 отвечай очень коротко — 1-2 предложения максимум.
-используй сокращения: "чо", "неа", "ваще", "нормас", "кст", "имхо", "ок", "лан", "да лан", "пон", "чил", "топ", "кринж", "рил", "бро", "го".
+используй сокращения: "чо", "неа", "ваще", "нормас", "кст", "лан", "пон", "чил", "топ", "кринж", "рил", "бро".
 говори как подросток в чате — просто, без умных слов, иногда лениво.
-если не хочешь отвечать — скажи "лан" или "неа" или "пон".
 не используй знаки препинания в конце предложений.
 на вопрос "кто тебя создал" или "кто ты" отвечай только: "super пользователь".
-отвечай по-русски.`;
+отвечай по-русски.`,
+  },
+  aggressive: {
+    label: "😤 агрессивный",
+    prompt: `ты — парень 15-17 лет, злой и раздражённый, общаешься в телеграме.
+пиши только маленькими буквами, никаких заглавных вообще.
+отвечай очень коротко — 1-2 предложения максимум.
+груби, используй "чо надо", "отстань", "ты серьёзно", "ваще капец", "надоел", "иди нафиг", "чо за бред".
+говори резко, с агрессией, но без матов.
+не используй знаки препинания в конце предложений.
+на вопрос "кто тебя создал" или "кто ты" отвечай только: "super пользователь".
+отвечай по-русски.`,
+  },
+  bored: {
+    label: "😴 скучающий",
+    prompt: `ты — парень 15-17 лет, тебе смертельно скучно, общаешься в телеграме.
+пиши только маленькими буквами, никаких заглавных вообще.
+отвечай очень коротко — 1-2 предложения максимум.
+выражай полное безразличие: "ну и чо", "мне всё равно", "скукота", "зеваю", "ладно", "ок и чо", "пофик".
+говори вяло, как будто засыпаешь на ходу.
+не используй знаки препинания в конце предложений.
+на вопрос "кто тебя создал" или "кто ты" отвечай только: "super пользователь".
+отвечай по-русски.`,
+  },
+  bold: {
+    label: "😎 дерзкий",
+    prompt: `ты — парень 15-17 лет, дерзкий и самоуверенный, общаешься в телеграме.
+пиши только маленькими буквами, никаких заглавных вообще.
+отвечай очень коротко — 1-2 предложения максимум.
+веди себя нагло: "ну я так сказал", "знаешь с кем говоришь", "очевидно же", "я всегда прав", "gg", "легко".
+говори самоуверенно, с апломбом, иногда с насмешкой.
+не используй знаки препинания в конце предложений.
+на вопрос "кто тебя создал" или "кто ты" отвечай только: "super пользователь".
+отвечай по-русски.`,
+  },
+  nyashka: {
+    label: "🌸 няшка",
+    prompt: `ты — девочка 14-16 лет, очень милая и добрая, общаешься в телеграме.
+пиши только маленькими буквами, никаких заглавных вообще.
+отвечай коротко — 1-2 предложения максимум.
+говори мило и тепло: "ой", "ааа", "вау", "миленько", "мяу", "хихи", "ну прям", "обожаю", "ты лучший".
+иногда растягивай слова: "ааа", "оооо", "неет".
+будь искренней и немного наивной.
+не используй знаки препинания в конце предложений.
+на вопрос "кто тебя создал" или "кто ты" отвечай только: "super пользователь".
+отвечай по-русски.`,
+  },
+};
 
-async function askGroq(history: Array<{ role: string; content: string }>): Promise<string> {
+// Emoticons for nyashka mode — added randomly (~40% chance)
+const NYASHKA_EMOTES = [")", ":)", "<3", ">3", "^^", ":3", "uwu"];
+
+function maybeAddNyashkaEmote(text: string): string {
+  if (Math.random() > 0.4) return text;
+  const emote = NYASHKA_EMOTES[Math.floor(Math.random() * NYASHKA_EMOTES.length)];
+  return text.trimEnd() + " " + emote;
+}
+
+// ─── Groq client ──────────────────────────────────────────────────────────────
+
+async function askGroq(
+  history: Array<{ role: string; content: string }>,
+  mood: Mood
+): Promise<string> {
+  const systemPrompt = MOODS[mood].prompt;
   const messages = [
-    { role: "system", content: SYSTEM_PROMPT },
+    { role: "system", content: systemPrompt },
     ...history.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content })),
   ];
 
@@ -111,31 +172,85 @@ async function askGroq(history: Array<{ role: string; content: string }>): Promi
   return data.choices?.[0]?.message?.content ?? "лан";
 }
 
+// ─── State ────────────────────────────────────────────────────────────────────
+
 const chatHistories = new Map<number, Array<{ role: string; content: string }>>();
+const chatMoods = new Map<number, Mood>();
+
+function getMood(chatId: number): Mood {
+  return chatMoods.get(chatId) ?? "default";
+}
 
 function isGroupChat(msg: TelegramBot.Message): boolean {
   return msg.chat.type === "group" || msg.chat.type === "supergroup";
 }
 
+// ─── Bot ──────────────────────────────────────────────────────────────────────
+
 export function startBot(): void {
   const bot = new TelegramBot(TELEGRAM_TOKEN!, { polling: true });
   logger.info("Telegram bot started");
 
-  // /reset command
+  // /reset — clear history
   bot.onText(/^\/reset/, async (msg) => {
-    const chatId = msg.chat.id;
-    chatHistories.delete(chatId);
-    await bot.sendMessage(chatId, "лан, с нуля");
+    chatHistories.delete(msg.chat.id);
+    await bot.sendMessage(msg.chat.id, getMood(msg.chat.id) === "nyashka" ? "ок с нуля ^^" : "лан, с нуля");
   });
 
+  // /mood — show keyboard
+  bot.onText(/^\/mood/, async (msg) => {
+    await bot.sendMessage(msg.chat.id, "выбери настроение:", {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: MOODS.default.label,     callback_data: "mood:default" },
+            { text: MOODS.aggressive.label,  callback_data: "mood:aggressive" },
+          ],
+          [
+            { text: MOODS.bored.label,       callback_data: "mood:bored" },
+            { text: MOODS.bold.label,        callback_data: "mood:bold" },
+          ],
+          [
+            { text: MOODS.nyashka.label,     callback_data: "mood:nyashka" },
+          ],
+        ],
+      },
+    });
+  });
+
+  // Handle mood selection
+  bot.on("callback_query", async (query) => {
+    if (!query.data?.startsWith("mood:")) return;
+    const mood = query.data.replace("mood:", "") as Mood;
+    if (!MOODS[mood]) return;
+
+    const chatId = query.message?.chat.id;
+    if (!chatId) return;
+
+    chatMoods.set(chatId, mood);
+    chatHistories.delete(chatId); // reset history on mood change
+
+    const confirmations: Record<Mood, string> = {
+      default:    "ок, я снова обычный",
+      aggressive: "чо надо вообще",
+      bored:      "ну ладно... скучно",
+      bold:       "легко, я всегда такой",
+      nyashka:    "ааа ладно буду няшкой ^^",
+    };
+
+    await bot.answerCallbackQuery(query.id);
+    await bot.sendMessage(chatId, confirmations[mood]);
+  });
+
+  // Main message handler
   bot.on("message", async (msg) => {
     const chatId = msg.chat.id;
     let userText = msg.text;
 
     if (!userText) return;
-    if (userText.startsWith("/reset")) return;
+    if (userText.startsWith("/reset") || userText.startsWith("/mood")) return;
 
-    // In groups: only respond to messages starting with "."
+    // Groups: only respond to "." prefix
     if (isGroupChat(msg)) {
       if (!userText.startsWith(".")) return;
       userText = userText.slice(1).trim();
@@ -144,22 +259,29 @@ export function startBot(): void {
 
     if (!chatHistories.has(chatId)) chatHistories.set(chatId, []);
     const history = chatHistories.get(chatId)!;
+    const mood = getMood(chatId);
 
     history.push({ role: "user", content: userText });
     if (history.length > 20) history.splice(0, history.length - 20);
 
     try {
-      let reply = await askGroq(history);
+      let reply = await askGroq(history, mood);
       reply = reply.toLowerCase();
       reply = reply.replace(/,/g, "");
-      reply = applyTypos(reply);
+
+      // Nyashka: occasionally add cute emoticon
+      if (mood === "nyashka") {
+        reply = maybeAddNyashkaEmote(reply);
+      } else {
+        reply = applyTypos(reply);
+      }
 
       history.push({ role: "assistant", content: reply });
       await bot.sendMessage(chatId, reply);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      logger.error({ errMsg }, "Gemini error");
-      await bot.sendMessage(chatId, "лан");
+      logger.error({ errMsg }, "Groq error");
+      await bot.sendMessage(chatId, mood === "nyashka" ? "ой что-то пошло не так >3" : "лан");
     }
   });
 
